@@ -45,7 +45,7 @@ export type DayCost = {
  * The band's pills, each turned on and off by `/usage-bands show | hide`; the
  * words `limits`, `tokens`, `usage` and `all` name several at once.
  */
-export type Item = '5h' | '1w' | 'input' | 'output' | 'cache' | 'prompt' | 'chat' | '24h' | 'context'
+export type Item = 'status' | '5h' | '1w' | 'input' | 'output' | 'cache' | 'prompt' | 'chat' | '24h' | 'context'
 
 /**
  * Which pills are turned off, and whether each carries its name
@@ -69,6 +69,49 @@ export type PromptRun = {
   tokens?: Omit<TokenTotals, 'requests'>
 }
 
+/** What the chat can be doing; the texts are in hooks/status.ts. */
+export type StatusKey =
+  | 'ready'
+  | 'thinking'
+  | 'planning'
+  | 'reading'
+  | 'developing'
+  | 'testing'
+  | 'checking'
+  | 'building'
+  | 'installing'
+  | 'git'
+  | 'command'
+  | 'web'
+  | 'browser'
+  | 'tool'
+  | 'agents'
+  | 'background'
+  | 'approval'
+  | 'answer'
+  | 'done'
+  | 'stopped'
+  | 'failed'
+  | 'declined'
+
+/** What the main loop does, or how its last turn ended. */
+export type Activity = {
+  key: StatusKey
+  /** The file or the command's own description, for the tooltip. */
+  detail?: string
+  isRunning: boolean
+}
+
+/** What the engine says the session waits on ("permission prompt"). */
+export type Waiting = string
+
+/** What goes on behind the main loop, and can outlive its turn. */
+export type Background = {
+  hasAgents: boolean
+  /** Shell commands and monitors, by their background task's id. */
+  tasks: { id: string; isTest: boolean }[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'usage-band': {
@@ -88,6 +131,10 @@ declare module 'claude-code' {
       /** The clock the countdowns are drawn against, moved every 30 s. */
       now: number
       isHidden: boolean
+      activity: Activity
+      /** Null while the session waits on nobody. */
+      waiting: Waiting | null
+      background: Background
     }
   }
 }

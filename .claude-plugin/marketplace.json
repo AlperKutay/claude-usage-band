@@ -6,7 +6,7 @@
     {
       "name": "usage-band",
       "source": "./usage-band",
-      "description": "A band above the prompt with your limits, tokens, costs and context fill"
+      "description": "A band above the prompt with what the chat is doing, your limits, tokens, costs and context fill"
     }
   ]
 }

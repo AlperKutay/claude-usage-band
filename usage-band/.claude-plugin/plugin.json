@@ -1,7 +1,7 @@
 {
   "name": "usage-band",
-  "version": "0.6.0",
-  "description": "A band above the prompt: the 5h / 1w limits, this chat's tokens, the cost of this prompt, this chat and the last 24 hours, and the context fill",
+  "version": "0.7.0",
+  "description": "A band above the prompt: what the chat is doing now, the 5h / 1w limits, this chat's tokens, the cost of this prompt, this chat and the last 24 hours, and the context fill",
   "author": {
     "name": "Alperkutay Ozbek"
   },

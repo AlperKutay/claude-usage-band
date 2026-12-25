@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { commandStatus, toolStatus } from '../hooks/status'
+
 const SID = 'sid-1'
 const NOW = Date.parse('2026-10-03T12:00:00Z')
 const MINUTE = 60_000
@@ -76,6 +78,10 @@ function world(
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('session.id', () => ({ value: SID }))
+  on('session.state', ($, e) => ({ status: e.status }))
+  // The subagents still at work, as a test sets them.
+  const agents: { id: string; status: string }[] = []
+  on('agent.list', () => ({ value: agents as never }))
   // The session's cost moves when a test says so, as the ledger does per response.
   let costUsd = USAGE.cost.usd
   const setCost = (usd: number) => {
@@ -99,7 +105,7 @@ function world(
     }
   })
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['engine'] }))
-  return { clock, runs, stored, setCost }
+  return { clock, runs, stored, setCost, agents }
 }
 
 const start = ($: { session: { start: (e: never) => Promise<unknown> } }) =>
@@ -139,7 +145,8 @@ test('draws every pill on a subscription, on the terminal and the desktop', asyn
   await terminal.unmount()
 
   const desktop = await $.ui.mount({ plugin: 'usage-band', surface: 'desktop', ...BAND })
-  const pills = await desktop.findAll({ type: 'Svg' })
+  const [status, ...pills] = await desktop.findAll({ type: 'Svg' })
+  expect(String(status?.props.source)).toContain('Ready')
   expect(pills).toHaveLength(8)
   const sources = pills.map(pill => String(pill.props.source))
   expect(sources[0]).toContain('20%')
@@ -158,7 +165,7 @@ test('draws every pill on a subscription, on the terminal and the desktop', asyn
 
   const { text } = await $.command.run(usageBands(''))
   expect(text).toBe(
-    '5h 20% (2h 40m) · 1w 58% (1d 7h) · input 15.6k · output 3.0k · cache 954.2k' +
+    'status: Ready · 5h 20% (2h 40m) · 1w 58% (1d 7h) · input 15.6k · output 3.0k · cache 954.2k' +
       ' · this chat $4.32 · 24h $18.10 · context 42%',
   )
 
@@ -175,13 +182,13 @@ test('hides 5h / 1w off a subscription, readings or not', async ($, on) => {
 
   const desktop = await $.ui.mount({ plugin: 'usage-band', surface: 'desktop', ...BAND })
   const sources = (await desktop.findAll({ type: 'Svg' })).map(pill => String(pill.props.source))
-  expect(sources).toHaveLength(6)
+  expect(sources).toHaveLength(7)
   expect(sources.some(source => source.includes('usage window'))).toBe(false)
   await desktop.unmount()
 
   const { text } = await $.command.run(usageBands(''))
   expect(text).toBe(
-    'input 15.6k · output 3.0k · cache 954.2k · this chat $4.32 · 24h $18.10 · context 42%',
+    'status: Ready · input 15.6k · output 3.0k · cache 954.2k · this chat $4.32 · 24h $18.10 · context 42%',
   )
 })
 
@@ -232,15 +239,16 @@ test('yields to a survey and hides on /usage-bands off', async ($, on) => {
 
   await $.command.run(usageBands('on'))
   const shown = await $.ui.mount({ plugin: 'usage-band', surface: 'desktop', ...BAND })
-  expect(await shown.findAll({ type: 'Svg' })).toHaveLength(8)
+  expect(await shown.findAll({ type: 'Svg' })).toHaveLength(9)
   await shown.unmount()
 })
 
-/** The SVG pills' visible text, one string per pill, tags and tooltip removed. */
+/** The SVG pills' visible text, one string per pill, tags and tooltip removed; the status aside. */
 async function shownPills($: Engine) {
   const desktop = await $.ui.mount({ plugin: 'usage-band', surface: 'desktop', ...BAND })
-  const pills = (await desktop.findAll({ type: 'Svg' })).map(pill =>
-    String(pill.props.source)
+  const sources = (await desktop.findAll({ type: 'Svg' })).map(pill => String(pill.props.source))
+  const pills = sources.filter(source => !source.includes('<title>Status:')).map(source =>
+    source
       .replace(/<title>[^<]*<\/title>/, '')
       .match(/<(?:text|tspan)[^>]*>[^<]+</g)
       ?.map(text => text.replace(/<[^>]+>|<$/g, ''))
@@ -395,11 +403,14 @@ const turnEnd = (turnId: string) =>
   }) as const
 
 /** The tooltip of the desktop pill whose text matches `shown`. */
-async function tooltipOf($: Engine, shown: RegExp) {
+async function tooltipOf($: Engine, shown: RegExp, start = '') {
   const desktop = await $.ui.mount({ plugin: 'usage-band', surface: 'desktop', ...BAND })
   const sources = (await desktop.findAll({ type: 'Svg' })).map(pill => String(pill.props.source))
   await desktop.unmount()
-  const source = sources.find(one => shown.test(one.replace(/<title>[^<]*<\/title>/, '')))
+  const source = sources.find(
+    one =>
+      one.includes(`<title>${start}`) && shown.test(one.replace(/<title>[^<]*<\/title>/, '')),
+  )
   return source?.match(/<title>([^<]*)<\/title>/)?.[1]
 }
 
@@ -461,7 +472,7 @@ test('every pill turns on and off by itself, groups and pills mixed', async ($, 
 
   const { text } = await $.command.run(usageBands('hide 1w cache chat'))
   expect(text).toBe(
-    'Band: 5h, input, output, prompt, 24h, context on; 1w, cache, chat off.',
+    'Band: status, 5h, input, output, prompt, 24h, context on; 1w, cache, chat off.',
   )
   expect(await shownPills($)).toEqual([
     '5h 20% 2h 40m',
@@ -521,7 +532,7 @@ test('upper case reads as lower case', async ($, on) => {
 
   // Lowered under the Turkish locale, "INPUT" got a dotless i and named nothing.
   const { text } = await $.command.run(usageBands('HIDE INPUT'))
-  expect(text).toBe('Band: limits, output, cache, usage, context on; input off.')
+  expect(text).toBe('Band: status, limits, output, cache, usage, context on; input off.')
 })
 
 test('a fresh install opens with the costs and the context, named', async ($, on) => {
@@ -558,4 +569,126 @@ test('a fresh install opens with the costs and the context, named', async ($, on
     '24h $18.10',
     'context 42%',
   ])
+})
+
+/** What the status pill's tooltip says after "Status: "; undefined while it is off. */
+const shownStatus = async ($: Engine) => (await tooltipOf($, /./, 'Status: '))?.slice(8)
+
+/** One row of the conversation, as the engine appends it. */
+const row = (door: 'response' | 'queue', block: Record<string, unknown>, agentId?: string) =>
+  ({
+    door,
+    origin: door === 'response' ? { kind: 'model', model: 'm' } : { kind: 'engine' },
+    uuid: 'u1',
+    message: { type: door === 'response' ? 'assistant' : 'user', content: [block] },
+    ...(agentId === undefined ? {} : { agentId }),
+  }) as never
+
+const toolUse = (name: string, input: Record<string, unknown> = {}, agentId?: string) =>
+  row('response', { type: 'tool_use', id: 'c1', name, input }, agentId)
+
+test('the status follows the turn: tools, waits and the end', async ($, on) => {
+  const { clock, agents } = world(on, { hasPython: true })
+  on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }) as never)
+  await start($)
+  await clock.advance(1)
+  expect(await shownStatus($)).toBe('Ready')
+
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  expect(await shownStatus($)).toBe('Thinking')
+  await $.session.append(toolUse('Edit', { file_path: 'C:\\w\\app.ts' }))
+  expect(await shownStatus($)).toBe('Developing\napp.ts')
+  // A subagent's rows and turns are not the main loop's.
+  await $.session.append(toolUse('WebSearch', {}, 'a1'))
+  await $.turn.start({ text: 'sub', turnId: 's1', agentId: 'a1' })
+  expect(await shownStatus($)).toBe('Developing\napp.ts')
+
+  // A test run counts until it ends, then Claude reads what it said.
+  await $.session.append(toolUse('Bash', { command: 'npm test' }))
+  expect(await shownStatus($)).toBe('Waiting for test results')
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  expect(await shownStatus($)).toBe('Thinking')
+
+  // Waiting on the person, then back to what it was doing.
+  await $.session.append(toolUse('Bash', { command: 'git push' }))
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  expect(await shownStatus($)).toBe('Waiting for your approval')
+  await $.session.state({ status: 'busy' })
+  expect(await shownStatus($)).toBe('Working with Git')
+  await $.session.append(toolUse('AskUserQuestion'))
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  expect(await shownStatus($)).toBe('Waiting for your answer')
+  // Answered: the yellow goes at once, not with Claude's next step.
+  await $.session.state({ status: 'busy' })
+  expect(await shownStatus($)).toBe('Thinking')
+
+  // The turn ends while a subagent still works: not done yet.
+  agents.push({ id: 'a1', status: 'running' })
+  await $.turn.complete(turnEnd('t1'))
+  expect(await shownStatus($)).toBe('Subagents working')
+  agents.length = 0
+  await $.turn.complete({ ...turnEnd('s1'), agentId: 'a1' })
+  expect(await shownStatus($)).toBe('All done, your turn')
+  // A dialog the person opens between turns changes nothing.
+  await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
+  expect(await shownStatus($)).toBe('All done, your turn')
+  await $.session.state({ status: 'idle' })
+
+  await $.turn.start({ text: 'y', turnId: 't2' })
+  await $.turn.complete({ ...turnEnd('t2'), reason: 'aborted', isAborted: true })
+  expect(await shownStatus($)).toBe('Stopped')
+
+  await $.command.run(usageBands('hide status'))
+  expect(await shownStatus($)).toBeUndefined()
+})
+
+test('tests left in the background keep the chat from reading as done', async ($, on) => {
+  const { clock } = world(on, { hasPython: true })
+  on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' } }) as never)
+  await start($)
+  await clock.advance(1)
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'pytest' })
+  await $.turn.complete(turnEnd('t1'))
+  expect(await shownStatus($)).toBe('Waiting for test results')
+
+  const note = (status: string) =>
+    row('queue', { type: 'text', text: `<task-notification><task-id>b1</task-id>${status}</task-notification>` })
+  await $.session.append(note('<event>line</event>'))
+  expect(await shownStatus($)).toBe('Waiting for test results')
+  await $.session.append(note('<status>completed</status>'))
+  expect(await shownStatus($)).toBe('All done, your turn')
+
+  // One that is stopped leaves too.
+  await $.turn.start({ text: 'y', turnId: 't2' })
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev' })
+  await $.turn.complete(turnEnd('t2'))
+  expect(await shownStatus($)).toBe('Background task running')
+  await $.session.append(toolUse('TaskStop', { task_id: 'b1' }))
+  expect(await shownStatus($)).toBe('All done, your turn')
+})
+
+test('commands and tools read as what they are for', () => {
+  const commands: Record<string, string> = {
+    'cd app && npm run test:unit -- --watch=false': 'testing',
+    'CI=1 python3 -m pytest tests | tail -5': 'testing',
+    'cargo test': 'testing',
+    './gradlew test': 'testing',
+    'npm install test-lib': 'installing',
+    'pip install pytest': 'installing',
+    'cat pytest.ini': 'reading',
+    'ls -la; grep -rn "npm test" src': 'reading',
+    'git commit -m "npm test && cargo test"': 'git',
+    "cat > a.sh <<'E'\nnpm test\nE": 'reading',
+    'npx tsc --noEmit': 'checking',
+    'npm run build': 'building',
+    'node server.js': 'command',
+    'cd app': 'command',
+  }
+  for (const [command, key] of Object.entries(commands)) {
+    expect(`${command} => ${commandStatus(command)}`).toBe(`${command} => ${key}`)
+  }
+  expect(toolStatus('mcp__claude-in-chrome__navigate', {})).toEqual({ key: 'browser' })
+  expect(toolStatus('mcp__notes__add', {})).toEqual({ key: 'tool' })
+  expect(toolStatus('ToolSearch', {})).toBeUndefined()
 })

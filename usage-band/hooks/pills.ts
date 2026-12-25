@@ -2,7 +2,11 @@
 // document for the desktop, colored text segments for the terminal. Pure
 // functions only, so the preview page and the tests use them unchanged.
 
+import { STATUS, statusOf } from './status'
+import type { Mood } from './status'
 import type {
+  Activity,
+  Background,
   DayCost,
   Item,
   PromptRun,
@@ -10,12 +14,14 @@ import type {
   UsageMeasure,
   UsageWindow,
   View,
+  Waiting,
 } from '../types'
 
 export const FIVE_HOURS_MS = 5 * 60 * 60 * 1000
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000
 
 export type Tone =
+  | Mood
   | 'five'
   | 'seven'
   | 'input'
@@ -26,6 +32,7 @@ export type Tone =
   | 'day'
   | 'context'
 export type Icon =
+  | Mood
   | 'gauge'
   | 'calendar'
   | 'hourglass'
@@ -65,8 +72,8 @@ export type ValuePill = {
   icon: Icon
   /** Drawn dim before the text ("24h"). */
   label?: string
-  /** The label `names on` draws in its place ("input", "24h"). */
-  caption: string
+  /** The label `names on` draws in its place ("input", "24h"); the status has none. */
+  caption?: string
   /** What the one-line summary calls it ("input"). */
   name: string
   text: string
@@ -88,6 +95,9 @@ export type BandFacts = {
   isOffSubscription: boolean
   /** The last prompt; null while none started. */
   prompt: PromptRun | null
+  activity: Activity
+  waiting: Waiting | null
+  background: Background
 }
 
 export const ZERO_TOTALS: TokenTotals = {
@@ -224,7 +234,22 @@ function promptPill(facts: BandFacts): Pill | undefined {
   }
 }
 
-/** The pills to draw, in their groups: [5h 1w] [in out cache] [prompt, chat, 24h, context]. */
+/** What the chat is doing right now. */
+function statusPill(facts: BandFacts): Pill {
+  const { key, detail } = statusOf(facts.activity, facts.waiting, facts.background)
+  const { text, mood } = STATUS[key]
+  return {
+    kind: 'value',
+    item: 'status',
+    tone: mood,
+    icon: mood,
+    name: 'status:',
+    text,
+    tooltip: detail === undefined ? `Status: ${text}` : `Status: ${text}\n${detail}`,
+  }
+}
+
+/** The pills to draw, in their groups: [status] [5h 1w] [in out cache] [prompt, chat, 24h, context]. */
 export function buildGroups(facts: BandFacts): Pill[][] {
   const limits: Pill[] = []
   const windows = facts.isOffSubscription ? [] : (facts.measure?.rateLimits ?? [])
@@ -375,7 +400,7 @@ export function buildGroups(facts: BandFacts): Pill[][] {
     })
   }
 
-  return [limits, tokens, cost].filter(group => group.length > 0)
+  return [[statusPill(facts)], limits, tokens, cost].filter(group => group.length > 0)
 }
 
 /** The pills `view` keeps, each named when it asks for names. */
@@ -423,6 +448,11 @@ export function altOf(pill: Pill): string {
 type Colors = { bg: string; fg: string }
 
 const PALETTE: Record<Tone, { light: Colors; dark: Colors }> = {
+  working: { light: { bg: '#d9e6ff', fg: '#123c8c' }, dark: { bg: '#16294f', fg: '#a9c6ff' } },
+  waiting: { light: { bg: '#ffdf8a', fg: '#5c3a00' }, dark: { bg: '#6b4a00', fg: '#ffe3a1' } },
+  done: { light: { bg: '#c9f0d2', fg: '#11512a' }, dark: { bg: '#144526', fg: '#a4edb9' } },
+  failed: { light: { bg: '#ffd6d6', fg: '#7f1616' }, dark: { bg: '#521c1c', fg: '#ffb9b9' } },
+  idle: { light: { bg: '#e7e7e4', fg: '#44443f' }, dark: { bg: '#363632', fg: '#d2d2cb' } },
   five: { light: { bg: '#d3f4ec', fg: '#0d4d43' }, dark: { bg: '#123b35', fg: '#93e6d3' } },
   seven: { light: { bg: '#e9e0fb', fg: '#44237a' }, dark: { bg: '#2d2347', fg: '#d2bdfa' } },
   input: { light: { bg: '#fbe1dc', fg: '#7d2619' }, dark: { bg: '#43221d', fg: '#f5b2a6' } },
@@ -447,6 +477,11 @@ const CHAR = 7.25 // advance of a 12px monospace glyph, rounded up
 const BAR = 38
 
 const ICONS: Record<Icon, string> = {
+  working: '<circle cx="6" cy="6" r="4.8"/><circle class="dot" cx="6" cy="6" r="2.2"/>',
+  waiting: '<path d="M1.5 2h9v6.2H6L3.6 10.6V8.2H1.5z"/><path d="M6 3.7v1.6M6 6.7v.1"/>',
+  done: '<path d="M1.8 6.4 4.8 9.4 10.4 2.9"/>',
+  failed: '<path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/>',
+  idle: '<circle cx="6" cy="6" r="4.4"/>',
   gauge: '<path d="M1 9.5a5 5 0 0 1 10 0"/><path d="M6 9.5 8.6 5.6"/><circle class="dot" cx="6" cy="9.5" r="1"/>',
   calendar: '<rect x="1.5" y="2.5" width="9" height="8.5" rx="1.6"/><path d="M1.5 5.6h9M4 1v3M8 1v3"/>',
   hourglass: '<path d="M2.5 1.5h7M2.5 10.5h7M3.6 1.5h4.8L6 6l2.4 4.5H3.6L6 6z"/>',
@@ -564,6 +599,11 @@ export function svgPill(pill: Pill): SvgPill {
 export type TermSegment = { text: string; color?: string; bold?: boolean; dimColor?: boolean }
 
 const TERM_TONE: Record<Tone, string> = {
+  working: '#5b8def',
+  waiting: '#e6a700',
+  done: '#3fa34d',
+  failed: '#e5484d',
+  idle: '#8c8c86',
   five: '#14a38b',
   seven: '#9b6be8',
   input: '#e0705e',
@@ -578,6 +618,11 @@ const TERM_TONE: Record<Tone, string> = {
 const TERM_LEVEL: Record<Level, string> = { ok: '#3fa34d', warn: '#d4a017', high: '#e5484d' }
 
 const TERM_ICON: Record<Icon, string> = {
+  working: '●',
+  waiting: '◆',
+  done: '✓',
+  failed: '✗',
+  idle: '○',
   gauge: '◔',
   calendar: '▦',
   hourglass: '◷',

@@ -1,15 +1,18 @@
 # usage-band for Claude Code
 
-See your limits, tokens and costs right above the Claude Code prompt, without
-typing a command. A row of small pills shows:
+See what Claude is doing, and your limits, tokens and costs, right above the
+Claude Code prompt. A row of small pills shows:
 
+- **what the chat is doing right now**: `Developing`, `Waiting for test results`,
+  `Waiting for your approval`, `All done, your turn`, …
 - how much of your **5-hour and weekly limits** is used, and when they reset
 - what **this prompt**, **this chat** and **the last 24 hours** cost
 - how full the **context window** is
 - this chat's **input, output and cache tokens**
 
-It works in the terminal and in the desktop app, refreshes every 30 seconds,
-and every pill can be turned on or off by itself. Nothing leaves your computer.
+It works in the terminal and in the desktop app, and every pill can be turned on
+or off by itself. The status changes at once; the figures refresh every 30
+seconds. Nothing leaves your computer.
 
 ![Dark theme](preview-dark.png)
 
@@ -74,10 +77,10 @@ other.
 
 ## First steps
 
-A fresh install shows the costs and the context:
+A fresh install shows the status, the costs and the context:
 
 ```
-› this prompt $0.11   this chat $37.25   ↺ 24h $23.36   ◫ context █████░░░░░ 47%
+● Developing   › this prompt $0.11   this chat $37.25   ↺ 24h $23.36   ◫ context █████░░░░░ 47%
 ```
 
 The limits and the tokens start turned off. Try these:
@@ -91,13 +94,45 @@ The limits and the tokens start turned off. Try these:
 
 Your choice of pills is remembered for later sessions.
 
+## What the chat is doing
+
+The first pill says it in plain words, and its color tells you whether you are
+needed:
+
+| Color | Status | Means |
+|-------|--------|-------|
+| **yellow: your turn to act** | `Waiting for your approval` | Claude asks for a permission, or for a yes to its plan |
+| | `Waiting for your answer` | Claude asked you a question |
+| **blue: at work** | `Thinking` | reading what came back, or writing the answer |
+| | `Planning` | making a plan or a to-do list |
+| | `Reading files` | opening or searching files |
+| | `Developing` | writing or changing files |
+| | `Waiting for test results` | tests run, also when they run in the background |
+| | `Checking the code` | a linter or a type check runs |
+| | `Building` / `Installing packages` | a build or an install runs |
+| | `Working with Git` | a `git` or `gh` command runs |
+| | `Running a command` | any other command runs |
+| | `Searching the web` / `Using the browser` | looking something up online |
+| | `Using a connected tool` | a tool of an MCP server runs |
+| | `Subagents working` | other agents work for this chat, also after its own turn ended |
+| | `Background task running` | the turn ended, but a command it started still runs, such as a dev server |
+| **green: finished** | `All done, your turn` | the turn ended and nothing runs behind it; read the answer |
+| **red: stopped** | `Stopped` / `Stopped by an error` / `Request declined` | you pressed Esc, something failed, or the model declined |
+| **gray** | `Ready` | nothing was asked yet |
+
+In the desktop app, hover the pill to see the file or the command it is about.
+Commands are told apart by their names (`pytest`, `npm test`, …), so an unusual
+test script may read as `Running a command`. Turn the pill off with
+`/usage-bands hide status`.
+
 ## Reading the band
 
-The pills come in four groups, from left to right. Each pill has a name, used
+The pills come in five groups, from left to right. Each pill has a name, used
 to turn it on and off (see Commands):
 
 | Group | Name | Pill | Shows |
 |-------|------|------|-------|
+| `status` | `status` | `●` | What the chat is doing, see [above](#what-the-chat-is-doing) |
 | `limits` | `5h` | `5h` | 5-hour limit used and the time until it resets. The line on the bar is how much of the 5 hours has passed: a bar ahead of the line means you are using it faster than it refills |
 | `limits` | `1w` | `1w` | The same for the weekly limit |
 | `tokens` | `input` | `↑` | This chat's input tokens (uncached + written to the cache) |
@@ -132,7 +167,7 @@ Everything goes through one command, `/usage-bands`:
 | `/usage-bands off` | hides the whole band for this session |
 | `/usage-bands on` | brings it back |
 
-`show` and `hide` take the pills' names (`5h`, `1w`, `input`, `output`,
+`show` and `hide` take the pills' names (`status`, `5h`, `1w`, `input`, `output`,
 `cache`, `prompt`, `chat`, `24h`, `context`) and the group names, which stand
 for all their pills: `limits` (5h, 1w), `tokens` (input, output, cache),
 `usage` (prompt, chat, 24h), and `all`. Names and groups mix freely on one
@@ -154,10 +189,11 @@ These start from every pill turned on (`/usage-bands show all`).
 | everything | `/usage-bands show all` |
 | no token pills | `/usage-bands hide tokens` |
 | no weekly limit, no cache, no chat cost | `/usage-bands hide 1w cache chat` |
+| only the status | `/usage-bands hide all` then `/usage-bands show status` |
 | only the costs | `/usage-bands hide all` then `/usage-bands show usage` |
 | only what each prompt costs | `/usage-bands hide all` then `/usage-bands show prompt` |
 | costs, context and limits, but no tokens | `/usage-bands hide tokens` (or `/usage-bands show usage context limits` after `hide all`) |
-| only the limits and the context | `/usage-bands hide tokens usage` |
+| only the limits and the context | `/usage-bands hide status tokens usage` |
 | the 5-hour limit and this prompt's cost | `/usage-bands hide all` then `/usage-bands show 5h prompt` |
 | the names written out | `/usage-bands names on` |
 | the band out of the way for a while | `/usage-bands off`, later `/usage-bands on` |
@@ -211,6 +247,8 @@ claude --plugin-dir ./usage-band
 | model prices, or add a new model | `PRICES` in `usage-band/scripts/usage.py` |
 | the pills a fresh install shows | `DEFAULT_VIEW` in `usage-band/hooks/register.tsx` |
 | how often it refreshes | `REFRESH_MS` in `usage-band/hooks/register.tsx` |
+| the status texts, for example to translate them | `STATUS` in `usage-band/hooks/status.ts` |
+| which commands count as tests, builds, … | `COMMANDS` in `usage-band/hooks/status.ts` |
 | colors | `PALETTE` (desktop) and `TERM_TONE` (terminal) in `usage-band/hooks/pills.ts` |
 | when a bar turns yellow or red | `levelOf` in `usage-band/hooks/pills.ts` |
 

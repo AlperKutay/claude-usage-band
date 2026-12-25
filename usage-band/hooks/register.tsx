@@ -1,9 +1,21 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionUsage } from 'claude-code'
 
-import type { DayCost, Item, PromptRun, TokenTotals, UsageMeasure, View } from '../types'
+import type {
+  Activity,
+  Background,
+  DayCost,
+  Item,
+  PromptRun,
+  StatusKey,
+  TokenTotals,
+  UsageMeasure,
+  View,
+  Waiting,
+} from '../types'
 import { ZERO_TOTALS, applyView, buildGroups, summaryLine, svgPill, terminalPill } from './pills'
 import type { BandFacts, TermSegment } from './pills'
+import { commandStatus, toolStatus } from './status'
 
 const measure = atom({ plugin: 'usage-band', key: 'measure' } as const, null)
 const tokens = atom({ plugin: 'usage-band', key: 'tokens' } as const, null)
@@ -13,7 +25,12 @@ const isOffSubscription = atom({ plugin: 'usage-band', key: 'isOffSubscription' 
 const now = atom({ plugin: 'usage-band', key: 'now' } as const, 0)
 const isHidden = atom({ plugin: 'usage-band', key: 'isHidden' } as const, false)
 const prompt = atom({ plugin: 'usage-band', key: 'prompt' } as const, null as PromptRun | null)
-// A fresh install: the costs and the context, each named; the rest is a `show` away.
+const READY: Activity = { key: 'ready', isRunning: false }
+const activity = atom({ plugin: 'usage-band', key: 'activity' } as const, READY)
+const waiting = atom({ plugin: 'usage-band', key: 'waiting' } as const, null as Waiting | null)
+const NO_BACKGROUND: Background = { hasAgents: false, tasks: [] }
+const background = atom({ plugin: 'usage-band', key: 'background' } as const, NO_BACKGROUND)
+// A fresh install: the status, the costs and the context, named; the rest is a `show` away.
 const DEFAULT_VIEW: View = { hidden: ['5h', '1w', 'input', 'output', 'cache'], hasNames: true }
 const view = atom({ plugin: 'usage-band', key: 'view' } as const, DEFAULT_VIEW)
 
@@ -24,6 +41,7 @@ const PYTHONS = ['python3', '/opt/homebrew/bin/python3', '/usr/bin/python3', 'py
 type Count = { session: TokenTotals; day: DayCost }
 
 const ITEMS: readonly Item[] = [
+  'status',
   '5h',
   '1w',
   'input',
@@ -37,6 +55,7 @@ const ITEMS: readonly Item[] = [
 
 /** The groups, in the band's order: what `describe` folds back into one word. */
 const GROUPS: readonly (readonly [string, readonly Item[]])[] = [
+  ['status', ['status']],
   ['limits', ['5h', '1w']],
   ['tokens', ['input', 'output', 'cache']],
   ['usage', ['prompt', 'chat', '24h']],
@@ -50,6 +69,7 @@ const WORDS: Record<string, readonly Item[]> = {
   ...Object.fromEntries(ITEMS.map(item => [item, [item]])),
   ...Object.fromEntries(GROUPS.map(([group, items]) => [group, items])),
   all: ITEMS,
+  state: ['status'],
   limit: LIMIT_ITEMS,
   token: ['input', 'output', 'cache'],
   cost: ['prompt', 'chat', '24h'],
@@ -61,7 +81,7 @@ const WORDS: Record<string, readonly Item[]> = {
 
 const HELP =
   'Usage: /usage-bands [on | off | show <name…> | hide <name…> | names on | names off]' +
-  ' · names: 5h 1w input output cache prompt chat 24h context' +
+  ' · names: status 5h 1w input output cache prompt chat 24h context' +
   ' · groups: limits tokens usage all'
 
 const LIMITS_NOTE = 'The limits (5h / 1w) show only on a subscription.'
@@ -231,7 +251,32 @@ async function factsOf($: EngineInterface): Promise<BandFacts> {
     day: await read($, day),
     isOffSubscription: await read($, isOffSubscription),
     prompt: await read($, prompt),
+    activity: await read($, activity),
+    waiting: await read($, waiting),
+    background: await read($, background),
   }
+}
+
+/** How a turn ended, as a status. */
+const ENDINGS: Record<string, StatusKey> = {
+  answer: 'done',
+  aborted: 'stopped',
+  refusal: 'declined',
+  error: 'failed',
+}
+
+/** Whether subagents still run; asked when a turn ends, the main loop's or theirs. */
+async function refreshAgents($: EngineInterface): Promise<void> {
+  const hasAgents = (await $.agent.list()).some(agent => agent.status === 'running')
+  await update($, background, held => ({ ...held, hasAgents }))
+}
+
+/** A background task ended, or was stopped. */
+async function dropTask($: EngineInterface, id: unknown): Promise<void> {
+  await update($, background, held => ({
+    ...held,
+    tasks: held.tasks.filter(task => task.id !== id),
+  }))
 }
 
 const textProps = ({ color, bold, dimColor }: TermSegment) => ({
@@ -267,6 +312,10 @@ export const register: Register = on => {
 
   // A main-loop turn is one prompt: its cost is the session's since it started.
   on('turn.start', async ($, e, next) => {
+    if (e.agentId !== undefined) {
+      return next(e)
+    }
+    await update($, activity, () => ({ key: 'thinking' as const, isRunning: true }))
     const usage = await $.session.usage()
     const at = await $.clock.now()
     await update($, prompt, () => ({ startUsd: usage.cost?.usd ?? 0, startedAt: at }))
@@ -277,7 +326,9 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     const usage = e.usage
+    await refreshAgents($)
     if (e.agentId === undefined) {
+      await update($, activity, () => ({ key: ENDINGS[e.reason] ?? 'done', isRunning: false }))
       await refreshUsage($)
       const chatUsd = (await read($, measure))?.costUsd
       await update($, prompt, run =>
@@ -312,6 +363,75 @@ export const register: Register = on => {
     $.clock.after(250, () => void refreshCounts($))
 
     return done
+  })
+
+  // The status follows the rows of the main conversation: a tool call in the
+  // model's response, and the queue's note that a background task ended. Only
+  // these two doors are hooked, so no tool's result passes through here.
+  on('session.append', { door: ['response', 'queue'] }, async ($, e, next) => {
+    if (e.agentId !== undefined) {
+      return next(e)
+    }
+    for (const block of e.message.content) {
+      if (e.door === 'queue') {
+        // A note without a status is a line of a monitor that goes on.
+        const ended = /<task-id>([^<]+)<\/task-id>[\s\S]*<status>/.exec(String(block.text ?? ''))
+        if (ended !== null) {
+          await dropTask($, ended[1])
+        }
+      } else if (block.type === 'tool_use') {
+        if (block.name === 'TaskStop') {
+          await dropTask($, (block.input as { task_id?: unknown } | undefined)?.task_id)
+        }
+        const status = toolStatus(String(block.name), (block.input ?? {}) as Record<string, unknown>)
+        if (status !== undefined) {
+          await update($, activity, held => (held.isRunning ? { ...status, isRunning: true } : held))
+        }
+      } else {
+        // It thinks or writes again: what the last tool did is over.
+        await update($, activity, held =>
+          held.isRunning ? { key: 'thinking' as const, isRunning: true } : held,
+        )
+      }
+    }
+
+    return next(e)
+  })
+
+  // Shell commands are what runs long: this hears when one ends, and whether it
+  // went on in the background. The call and its result pass through unchanged.
+  on('tool.call', { tool: ['Bash', 'PowerShell', 'Monitor'] }, async ($, e, next) => {
+    const ran = await next(e)
+    if (e.agentId === undefined && ran.deny === undefined && ran.isError !== true) {
+      const made = ran.result as { backgroundTaskId?: string; taskId?: string } | undefined
+      const id = e.tool === 'Monitor' ? made?.taskId : made?.backgroundTaskId
+      if (id !== undefined) {
+        const isTest = e.tool !== 'Monitor' && commandStatus(e.command) === 'testing'
+        await update($, background, held => ({
+          ...held,
+          tasks: [...held.tasks, { id, isTest }],
+        }))
+      }
+    }
+    if (e.agentId === undefined) {
+      const mine = toolStatus(e.tool, e)
+      await update($, activity, held =>
+        held.isRunning && held.key === mine?.key && held.detail === mine.detail
+          ? { key: 'thinking' as const, isRunning: true }
+          : held,
+      )
+    }
+
+    return ran
+  })
+
+  on('session.state', async ($, e, next) => {
+    await update($, waiting, () => e.waitingFor ?? null)
+    if (e.status === 'idle') {
+      await update($, background, held => ({ ...held, hasAgents: false }))
+    }
+
+    return next(e)
   })
 
   on('command.run', { command: 'usage-bands' }, async ($, e) => {
