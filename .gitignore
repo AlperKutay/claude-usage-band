@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+# written by Claude Code when it loads the mod
+usage-band/.claude-plugin/types/
+usage-band/tsconfig.json
+.DS_Store
+Thumbs.db

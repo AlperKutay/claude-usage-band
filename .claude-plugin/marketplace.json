@@ -1,0 +1,12 @@
+{
+  "name": "claude-usage-band",
+  "description": "usage-band: limits, tokens, costs and context above the Claude Code prompt",
+  "owner": { "name": "Alperkutay Ozbek" },
+  "plugins": [
+    {
+      "name": "usage-band",
+      "source": "./usage-band",
+      "description": "A band above the prompt with your limits, tokens, costs and context fill"
+    }
+  ]
+}
